@@ -754,7 +754,7 @@ software or this license, under any kind of legal claim.***
 </script></head><body>
 <header><div class="bar"><span class="logo">F</span><strong>Fan Beauty Diary</strong><span class="div"></span><span id="siteBrand">马来西亚 / 泰国运营</span></div></header>
 <main><div class="mast"><div><small id="siteEyebrow">MY / WAREHOUSE</small><h1 id="pageHeading">库存与动销</h1><p id="shipDateLine" hidden></p><p id="asof">导入极兔库存，即可查库存、看周销量。</p></div><div class="actions"><button type="button" id="ideaButton" aria-haspopup="dialog">改进建议 <span id="ideaBadge"></span></button><button id="settingsBtn" type="button" aria-haspopup="dialog">设置</button><button id="openImportHistory" type="button" aria-haspopup="dialog">导入记录 / 撤回</button><button id="manage">产品归类 <span id="issues"></span></button><button class="primary" id="importBtn">＋ 导入 Excel</button></div></div>
-<div class="cloudbar"><span class="release-version">版本 2026.12.16.4</span><label class="site-switch">国家站点 <select id="countrySite"><option value="MY">马来西亚 MY</option><option value="TH">泰国 TH</option></select></label><span id="cloudStatus" role="status">正在连接云端…</span><button id="syncNow" type="button">刷新云端数据</button></div><div id="notice" role="status" aria-live="polite"></div>
+<div class="cloudbar"><span class="release-version">版本 2026.12.17.1</span><label class="site-switch">国家站点 <select id="countrySite"><option value="MY">马来西亚 MY</option><option value="TH">泰国 TH</option></select></label><span id="cloudStatus" role="status">正在连接云端…</span><button id="syncNow" type="button">刷新云端数据</button></div><div id="notice" role="status" aria-live="polite"></div>
 <section id="recentImportBar" class="recent-import-bar" hidden aria-label="最近一次导入"><div><strong id="recentImportName"></strong><small id="recentImportStatus"></small></div><div class="actions"><button id="recentImportUndo" type="button">撤回本次导入</button><button id="recentImportReplace" type="button">替换重导</button></div></section><nav class="page-tabs" aria-label="看板页面"><button id="stockTab" aria-pressed="true">库存与动销</button><button id="salesTab" aria-pressed="false">渠道与热销排行</button></nav>
 <div id="warehousePage"><div class="period-bar"><label>开始日期<select id="rangeStart"></select></label><label>结束日期<select id="day"></select></label><label>销量周期<select id="salesPeriod"><option value="7">近 7 天</option><option value="15">近 15 天</option><option value="30">近 30 天</option><option value="month">当月累计</option><option value="custom">自选区间销量</option></select></label><span id="periodNote" role="status"></span></div><section class="cards" id="metrics"></section>
 <div class="layout"><section class="panel graph"><div class="panelTop"><div><h2 id="rankTitle">近 7 天热销排行</h2><p id="range"></p></div><span class="label" id="rankCount"></span></div><div id="rank" role="region" aria-label="热销排行，可向下滚动" tabindex="0"></div></section><section class="panel"><div class="panelTop"><div><h2>优先备货</h2><p>预计可售不足 45 天，按剩余天数从少到多排列</p></div></div><div id="restock"></div></section></div>
@@ -3206,6 +3206,11 @@ const StockEngine = (() => {
    return {name,category:choices.length?'归类冲突':/纸箱|纸盒|气泡袋|快递袋|打包|封箱胶/.test(name)?'包材':'未归类',key:'s:'+sku,mapped:false};
  }
  const add=(a,v)=>a==null||v==null?null:a+v;
+ // Confirmed MY inventory correction; snapshot boundaries are (previous, day].
+ function stockCorrection(sku,previous,day){
+   return currentSite==='MY'&&sku==='6971710370643'&&previous&&previous<'2026-11-18'&&day>='2026-11-18'?1725:0;
+ }
+ globalThis.correctionNote=function(row){return row.correction>0?'<small>该时段内库存补录 +'+row.correction.toLocaleString()+' 件</small>':''}
  function view(state,day,previous){
    const now=state.days[day]?.items||{},old=state.days[previous]?.items||{},groups=new Map();
    for(const sku of new Set([...Object.keys(now),...Object.keys(old)])){
@@ -3213,8 +3218,9 @@ const StockEngine = (() => {
      if(!groups.has(info.key))groups.set(info.key,{...info,stock:0,sales:0,transit:0,delta:0,items:[],present:false});
      const g=groups.get(info.key);
      if(cur){g.present=true;g.stock=add(g.stock,cur.stock);g.sales=add(g.sales,cur.sales);g.transit=add(g.transit,cur.transit)}
-     g.delta=add(g.delta,cur&&prior?cur.stock-prior.stock:null);
-     g.items.push({sku,...(cur||prior),stock:cur?.stock??null,sales:cur?.sales??null,transit:cur?.transit??null,delta:cur&&prior?cur.stock-prior.stock:null});
+     const correction=stockCorrection(sku,previous,day); g.correction=(g.correction||0)+correction;
+     g.delta=add(g.delta,cur&&prior?cur.stock-prior.stock-correction:null);
+     g.items.push({sku,...(cur||prior),stock:cur?.stock??null,sales:cur?.sales??null,transit:cur?.transit??null,correction,delta:cur&&prior?cur.stock-prior.stock-correction:null});
    }
    for(const g of groups.values()){
      if(!g.present){g.stock=null;g.sales=null;g.transit=null}
@@ -4116,7 +4122,7 @@ function render(){
   const latest=day!==''&&day===days()[0],stockTitle=latest?'最新可用库存':'所选日可用库存';
   const clock=snap?.clock?snap.clock.replace(/(..)(..)(..)/,' $1:$2:$3'):'';
   $('stockHeading').textContent=stockTitle;
-  $('stockCaption').textContent=day?(latest?'最新库存':'历史库存')+' · '+day+clock+'（'+siteInfo.name+'时间）'+(prev?'　｜　动销数量 = '+day+' 期末库存 − '+prev+' 期初库存。负数表示净减少，含补货和库存调整影响。':''):'导入极兔 Excel 后可查看最新可用库存。';
+  $('stockCaption').textContent=day?(latest?'最新库存':'历史库存')+' · '+day+clock+'（'+siteInfo.name+'时间）'+(prev?'　｜　动销数量 = '+day+' 期末库存 − '+prev+' 期初库存 − 期间已确认库存补录。负数表示扣除已确认补录后的库存减少；已确认补录：MY 2026-11-18 芍药新版 +1,725件。其他入库记录不完整，此值不等于准确销售量。':''):'导入极兔 Excel 后可查看最新可用库存。';
   $('previousHeading').hidden=!prev;$('changeHeading').hidden=!prev;
   if(!prev&&sortKey==='delta'){sortKey='stock';sortDirection=1}
   const cats=[...new Set(all.map(x=>x.category))].sort();$('cat').innerHTML=option('','全部类型')+cats.map(c=>option(c)).join('');$('cat').value=cats.includes(category)?category:'';
@@ -4153,7 +4159,7 @@ function render(){
   const comparisonCells=p=>{
     if(!prev)return '';
     const prior=p.items?p.items.reduce((n,i)=>{const stock=state.days[prev]?.items[i.sku]?.stock;return n==null||stock==null?null:n+stock},0):state.days[prev]?.items[p.sku]?.stock;
-    return '<td>'+pcs(prior)+'</td><td>'+(p.delta==null?'—':signed(p.delta)+' 件')+'</td>';
+    return '<td>'+pcs(prior)+'</td><td>'+(p.delta==null?'—':signed(p.delta)+' 件')+correctionNote(p)+'</td>';
   };
   const values=p=>'<td>'+pcs(p.stock)+'</td><td><b>'+pcs(p.qty)+'</b></td>'+dispatchCell(p)+expiryCell(p)+comparisonCells(p)+'<td>'+pcs(p.transit)+'</td><td>'+(p.cover==null?'—':Math.max(0,p.cover).toFixed(1))+'</td>';
   $('rows').innerHTML=visible.map((p,i)=>{
@@ -4178,7 +4184,7 @@ function showDetails(itemIndex=null){
   const displayed=item?[item]:product.items;
   $('pRows').innerHTML=displayed.map((r,i)=>{
     const code=item?esc(r.sku):'<button type="button" class="sku-link" data-barcode="'+i+'" aria-label="查看条码 '+esc(r.sku)+' 的历史明细">'+esc(r.sku)+'</button>';
-    return '<tr><td>'+code+'<small>'+esc(r.name)+'</small></td><td>'+pcs(r.stock)+'</td><td>'+pcs(r.sales)+'</td><td>'+(r.delta==null?'—':signed(r.delta)+' 件')+'</td><td>'+pcs(r.transit)+'</td>'+expiryCell(r)+'</tr>';
+    return '<tr><td>'+code+'<small>'+esc(r.name)+'</small></td><td>'+pcs(r.stock)+'</td><td>'+pcs(r.sales)+'</td><td>'+(r.delta==null?'—':signed(r.delta)+' 件')+correctionNote(r)+'</td><td>'+pcs(r.transit)+'</td>'+expiryCell(r)+'</tr>';
   }).join('');
   $('historyTitle').textContent=item?'条码历史动销':'产品历史动销';
   $('pHistory').innerHTML=days().map(d=>{
